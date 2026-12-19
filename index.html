@@ -70,7 +70,7 @@ footer{bottom:4.5vh;justify-content:space-between}#nav,#dots{display:flex;align-
 #dots{margin:0 18px}#dots button{width:20px;position:relative}#dots button:before{content:"";border:1px solid #aaa6b7;border-radius:50%;width:5px;height:5px}#dots .on:before{background:#fff;box-shadow:0 0 10px white;border-color:white}small{letter-spacing:.09em}
 #drift{position:absolute;left:50%;transform:translateX(-50%);flex-direction:column;color:#ddd7e2}#drift span{border:1px solid #fff9;border-radius:18px;width:19px;height:30px;display:grid;justify-items:center;padding:5px}#drift span:before{content:"";background:white;height:6px;width:2px;border-radius:4px;animation:scroll 2s infinite}@keyframes scroll{to{transform:translateY(10px);opacity:0}}
 #message,#notice{position:absolute;pointer-events:none;left:50%;top:50%;transform:translate(-50%,-50%);font:italic 5vw/1.08 Georgia;text-align:center;text-shadow:0 0 24px black;width:70%;opacity:0}
-#notice{top:14%;font:14px Arial;color:#ffcecc;z-index:4}
+#notice{width:90%;overflow-wrap:anywhere;top:14%;font:14px Arial;color:#ffcecc;z-index:4}
 .playing h1{font-size:min(6vw,10vh);margin:2vh 0;overflow-wrap:anywhere}#player{width:min(350px,90%);margin-bottom:3vh}#by{font-size:19px;color:var(--accent)}#seek{width:100%;height:5px;margin:3vh 0 10px;accent-color:var(--accent);cursor:pointer}#time{display:flex;justify-content:space-between;font:12px monospace}
 dialog{width:min(950px,94vw);max-height:88dvh;border:1px solid #fff2;background:#13111bf5;border-radius:28px;text-align:center;padding:36px;color:white}dialog::backdrop{background:#080710cb;backdrop-filter:blur(14px)}h2{font-size:clamp(36px,5vw,72px);margin:10px 0 25px}#close{position:absolute;right:16px;top:12px;font-size:28px;width:40px;height:40px}#search{width:min(330px,100%);margin-bottom:28px}
 #list{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:22px 14px;perspective:900px}#list button{flex-direction:column;overflow-wrap:anywhere;min-width:0;transform:rotateX(6deg);transition:.25s}#list button:hover{transform:translateY(-5px)}#list img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:9px;max-width:200px}.choose{max-width:440px}.choose #list{display:flex;flex-direction:column;gap:10px}.choose #list button{flex-direction:row;padding:12px;justify-content:flex-start;background:#ffffff08;border-radius:12px}.choose #list img{width:48px}.choose small{margin-left:auto}
@@ -843,16 +843,82 @@ function gain(a,x){
  x=muted?0:x;
  if(a.gain)a.gain.gain.setTargetAtTime(x,ctx.currentTime,.018);else a.volume=x;
 }
-function loadSong(a,s){
- if(a.dataset.path!==s.audio){a.src=audioPath(s.audio);a.dataset.path=s.audio}
- a.currentTime=0;
+function stopDeck(a){
+ a.ticket=(a.ticket||0)+1;
+ a.onerror=null;
+ a.request?.abort();
+ a.request=null;
+ a.pause();
 }
-function play(a){
- a.play().catch(e=>{
- if(e.name==='AbortError')return;
- if(a===current){running=false;controls()}
- notice(e.name==='NotAllowedError'?'Tap Play to resume.':'Could not play this file. Try another song.');
- });
+function loadSong(a,s){
+ stopDeck(a);
+ if(a.objectURL)URL.revokeObjectURL(a.objectURL);
+ a.objectURL=null;
+ a.dataset.path=s.audio;
+ a.failed=false;
+ a.src=audioPath(s.audio);
+ if(a===current)el('notice').style.opacity=0;
+}
+async function play(a){
+ if(a.request)return;
+ if(a.failed||a.error)loadSong(a,{audio:a.dataset.path});
+ const ticket=++a.ticket,path=a.dataset.path;
+ const valid=()=>a.ticket===ticket&&running&&(a===current||a===incoming&&target>=0);
+ let reason='Audio unavailable. Tap Play to retry.';
+ function fail(){
+  if(!valid())return;
+  a.onerror=null;
+  a.failed=true;
+  a.pause();
+  if(a===current&&target<0){
+   running=false;stopDeck(incoming);controls();
+   notice(path.split('/').pop()+' — '+reason);
+  }
+ }
+ const sources=[];
+ if(location.protocol!=='file:'){
+  sources.push(audioPath(path));
+  if(location.hostname==='cosmicgarou.github.io'&&location.pathname.startsWith('/eylin/'))
+   sources.push('https://raw.githubusercontent.com/CosmicGarou/eylin/main/'+audioPath(path));
+ }
+ let attempt=0;
+ async function startSource(){
+  const id=++attempt;
+  async function recover(e){
+   if(!valid()||id!==attempt||e?.name==='AbortError')return;
+   ++attempt;a.onerror=null;
+   if(e?.name==='NotAllowedError'){reason='Tap Play to resume.';return fail()}
+   const at=a.currentTime||0;
+   while(sources.length&&valid()){
+    const url=sources.shift(),controller=new AbortController();
+    a.request=controller;
+    const timer=setTimeout(()=>controller.abort(),30000);
+    try{
+     const r=await fetch(url,{signal:controller.signal,cache:'no-store',credentials:'omit'});
+     if(!r.ok){reason=r.status===404?'File not found (404). Check the upload.':'Server error ('+r.status+'). Tap Play to retry.';continue}
+     const blob=await r.blob(),head=await blob.slice(0,128).text();
+     if(!valid())return;
+     if(!blob.size||/^\s*(?:<!doctype html|<html|version https:\/\/git-lfs)/i.test(head)){
+      reason='No audio data. Check the uploaded file.';continue;
+     }
+     const ext=path.split('.').pop().toLowerCase();
+     const type=head.slice(4,8)==='ftyp'?'audio/mp4':head.startsWith('OggS')?'audio/ogg':head.startsWith('RIFF')?'audio/wav':head.startsWith('fLaC')?'audio/flac':head.startsWith('ID3')?'audio/mpeg':
+      ({mp3:'audio/mpeg',m4a:'audio/mp4',ogg:'audio/ogg',opus:'audio/ogg',aac:'audio/aac',wav:'audio/wav',flac:'audio/flac',webm:'audio/webm'})[ext]||blob.type;
+     if(a.objectURL)URL.revokeObjectURL(a.objectURL);
+     a.src=a.objectURL=URL.createObjectURL(blob.slice(0,blob.size,type));
+     if(at)a.currentTime=at;
+     reason='Audio could not be decoded. Check the file format.';
+     a.request=null;
+     return startSource();
+    }catch{if(!valid())return}
+    finally{clearTimeout(timer);if(a.request===controller)a.request=null}
+   }
+   fail();
+  }
+  a.onerror=()=>{if(a.error)recover(a.error)};
+  try{await a.play()}catch(e){return recover(e)}
+ }
+ return startSource();
 }
 function controls(){
  start.innerHTML='<svg viewBox="0 0 24 24"><path d="'+(running?'M6 4h4v16H6zM14 4h4v16h-4z':'M5 3L21 12 5 21Z')+'"/></svg>'+(running?'Pause':begun?'Play':'Start journey');
@@ -897,14 +963,15 @@ function enter(silent){
 }
 el('enter').onclick=()=>enter(false);el('silent').onclick=()=>enter(true);
 function begin(first,group='All galaxies'){
- reset();unlock();dialog.close();vibe=group;
+ reset();stopDeck(incoming);phase=0;target=-1;unlock();dialog.close();vibe=group;
  selectedRaw=first?.section==='Raw'?first:null;queue=journey(first,group);
  index=0;sea=0;position=-1;begun=running=true;loadSong(current,queue[0]);gain(current,1);play(current);build();controls();render();finish(0,850);
 }
 function toggle(){
- unlock();if(position<0)return finish(0);
+ unlock();if(position<0&&running)return finish(0);
+ unlock();
  running=!running;
- for(const a of target<0?[current]:[current,incoming])running?play(a):a.pause();
+ for(const a of target<0?[current]:[current,incoming])running?play(a):stopDeck(a);
  controls();
 }
 start.onclick=toggle;sound.onclick=()=>{muted=!muted;mix();controls()};
@@ -925,11 +992,11 @@ function travel(p){
   if(base===target||base===index-1&&incoming.dataset.path===queue[base].audio)[current,incoming]=[incoming,current];
   else loadSong(current,queue[base]);
   index=base;target=-1;
-  if(running&&current.paused)play(current);
+  if(running&&current.paused&&!current.request)play(current);
  }
  if(f>0&&target!==base+1){
   target=base+1;loadSong(incoming,queue[target]);gain(incoming,0);if(running)play(incoming);
- }else if(!f){incoming.pause();target=-1}
+ }else if(!f){if(target>=0||!incoming.paused||incoming.request||incoming.onerror)stopDeck(incoming);target=-1}
  phase=f;mix();render();
 }
 function reset(){
@@ -953,7 +1020,7 @@ function go(j){
  if(sea&&j<queue.length){if(current.ended){running=false;controls()}return finish(queue.length-1,1150)}
  if(j>=queue.length)return finish(queue.length,sea?950:3200);
  if(j===position)return toggle();
- if(!running){running=true;play(current);controls()}
+ if(!running){running=true;if(!current.failed)play(current);controls()}
  if(Math.abs(j-position)>1.4)return finish(j,1200);
  finish(j,position<0?880:1450)
 }
