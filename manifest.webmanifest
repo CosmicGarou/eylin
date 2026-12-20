@@ -1,0 +1,9 @@
+{
+ "id":"./","start_url":"./","scope":"./","display":"standalone",
+ "name":"Eylin","short_name":"Eylin","description":"A musical journey through Eylin.",
+ "background_color":"#0d0d10","theme_color":"#0d0d10",
+ "icons":[
+  {"src":"eylin-192.png","sizes":"192x192","type":"image/png"},
+  {"src":"eylin-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}
+ ]
+}
